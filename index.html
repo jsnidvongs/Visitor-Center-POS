@@ -191,12 +191,16 @@ const $=s=>document.querySelector(s),esc=s=>String(s).replace(/[&<>"']/g,c=>'&#'
 const baht=n=>'฿'+Math.round(n).toLocaleString('en-US');
 const load=(k,d)=>{try{return JSON.parse(localStorage.getItem(k))??d}catch{return d}};
 const save=(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v))}catch{}};
-let cfg=load('cfg',{url:'',key:'',staff:''}),products=load('products5',DEFAULTS),sales=load('sales',[]),cart=load('cart5',{}),meta=load('meta',{}),disc=meta.disc||{type:'none',val:0},who=meta.who||'',tabs=load('tabs',[]),cat,last;
-const keep=()=>{save('cart5',cart);save('meta',{disc,who});save('tabs',tabs)};
+let cfg=load('cfg',{url:'',key:'',staff:''}),products=load('products5',DEFAULTS),sales=load('sales',[]),cart=load('cart5',{}),meta=load('meta',{}),disc=meta.disc||{type:'none',val:0},who=meta.who||'',tabs=load('tabs',[]),holding=meta.holding||'',bq=load('bq',[]),dev=load('dev','')||(()=>{const x=Math.random().toString(36).slice(2,10);save('dev',x);return x})(),onBills=false,cat,last;
+const keep=()=>{save('cart5',cart);save('meta',{disc,who,holding});save('tabs',tabs)};
 const reset=()=>{cart={};disc={type:'none',val:0};who=''};
 const lineNet=l=>l.free?0:l.net??l.price*l.qty;
 const lineNote=d=>d?(d.type==='pct'?d.val+'% off':baht(d.val)+' off'):'';
-function park(){const z=n=>String(n).padStart(2,'0'),d=new Date();tabs.push({id:Date.now(),name:who.trim()||`Unnamed ${z(d.getHours())}:${z(d.getMinutes())}`,cart,disc,time:d.toISOString()});reset()}
+function park(){const z=n=>String(n).padStart(2,'0'),d=new Date(),b={id:holding||'b'+Date.now().toString(36)+Math.random().toString(36).slice(2,5),name:who.trim()||`Unnamed ${z(d.getHours())}:${z(d.getMinutes())}`,cart,disc,time:d.toISOString()};tabs=tabs.filter(t=>String(t.id)!==b.id);tabs.push(b);holding='';reset();if(cfg.url)q({action:'savebill',bill:b,staff:cfg.staff,dev})}
+const drop=()=>{if(holding&&cfg.url)q({action:'delbill',id:holding});holding=''};
+async function flush(){if(!cfg.url)return;while(bq.length){try{await api(bq[0])}catch(e){if(!e.perm)return}bq.shift();save('bq',bq)}}
+const q=op=>{bq.push(op);save('bq',bq);flush().then(refreshBills)};
+async function refreshBills(){if(!cfg.url||document.hidden)return;await flush();if(bq.length)return;try{const j=await api({action:'bills',dev,hold:holding}),n=j.bills.filter(b=>String(b.id)!==holding),was=JSON.stringify(tabs);tabs=n;save('tabs',tabs);$('#open').textContent=tabs.length?`Bills (${tabs.length})`:'Bills';if(onBills&&was!==JSON.stringify(tabs))bills()}catch(e){}}
 
 function totals(c0=cart,dd=disc){
  const lines=Object.entries(c0).map(([id,c])=>{const pid=id.split('|')[0],p=products.find(x=>x.id===pid);if(!p)return;const gross=p.price*c.qty,o=c.disc;
@@ -222,7 +226,7 @@ function draw(){
   return`<button class="tile" ${act} aria-label="${esc(name)}">${pic}<span class="t">${src?`<span>${esc(name.replace(/ 70cl$/,''))}</span>`:/20\d\d/.test(name)?`<span>${name.match(/20\d\d/)[0]}</span>`:''}<b>${sm?baht(p.price)+'<br>'+baht(sm.price):price}</b></span>${qty?`<span class="badge">${qty}</span>`:''}</button>`}).join('');
  const t=totals();$('#view').disabled=!t.count;$('#view').textContent=t.count?`${who.trim()||'View bill'} (${t.count})  ${baht(t.total)}`:'Tap an item to start';$('#open').textContent=tabs.length?`Bills (${tabs.length})`:'Bills';keep()
 }
-const open=h=>{$('#panel').innerHTML=h;$('#sheet').style.display='flex';$('#panel').scrollTop=0;document.body.style.overflow='hidden'},close=()=>{$('#sheet').style.display='none';document.body.style.overflow='';draw()};
+const open=h=>{onBills=false;$('#panel').innerHTML=h;$('#sheet').style.display='flex';$('#panel').scrollTop=0;document.body.style.overflow='hidden'},close=()=>{$('#sheet').style.display='none';document.body.style.overflow='';onBills=false;draw()};
 const head=h=>`<div class="head"><h2>${h}</h2><button data-act="close">Close</button></div>`;
 const sums=t=>`<div class="sum"><span>Subtotal</span><span>${baht(t.sub)}</span></div>${t.discount?`<div class="sum"><span>${esc(t.label)}</span><span>-${baht(t.discount)}</span></div>`:''}<div class="sum total"><span>Total</span><span>${baht(t.total)}</span></div><div class="note">Includes VAT 7%: ฿${t.vat.toFixed(2)}</div>`;
 function bill(){
@@ -257,7 +261,7 @@ function show(){const p=products.find(x=>x.id===sel.pid),base=sel.pid.replace(/_
 function commit(){const o=choice();if(!o)return;const edit=sel.key;if(edit)delete cart[edit];
  const sig=o.free?'free':o.disc?o.disc.type+o.disc.val+(o.disc.type==='amt'?'-'+Date.now():''):'',k=sel.pid+(sig?'|'+sig:'');
  cart[k]={...o,qty:(cart[k]?.qty||0)+sel.qty};draw();edit?bill():close()}
-function bills(){open(head('Saved bills')+(tabs.length?tabs.map(b=>{const t=totals(b.cart,b.disc);return`<div class="row"><span class="n">${esc(b.name)}<small>${t.count} items · ${new Date(b.time).toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit'})}</small></span><button class="wide" data-tab="${b.id}">Open ${baht(t.total)}</button></div>`}).join(''):'<p class="note">No saved bills. Add items, open the bill, enter a name and tap Save bill.</p>')+'<p class="note">Saved bills stay on this phone only.</p>')}
+function bills(msg){open(head('Saved bills')+(msg?`<p class="note" style="color:#BA5543">${esc(msg)}</p>`:'')+(tabs.length?tabs.map(b=>{const t=totals(b.cart,b.disc);return`<div class="row"><span class="n">${esc(b.name)}<small>${t.count} items · ${new Date(b.time).toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit'})}${b.staff?' · '+esc(b.staff):''}</small></span>${b.busy?`<button class="wide" disabled>Being edited${b.by?' by '+esc(b.by):''}</button>`:`<button class="wide" data-tab="${esc(b.id)}">Open ${baht(t.total)}</button>`}</div>`}).join(''):'<p class="note">No saved bills. Add items, open the bill, enter a name and tap Save bill.</p>')+`<p class="note">${cfg.url?'Saved bills are shared by every phone connected to the sheet.':'Demo mode: saved bills stay on this phone only.'}</p>`);onBills=true;if(cfg.url)refreshBills()}
 function pay(){const t=totals();open(head('Payment '+baht(t.total))+`<div class="chips stack"><button data-method="Cash">Cash</button><button data-method="QR transfer">QR / transfer</button><button data-method="Card">Card</button></div><button data-act="bill">Back to bill</button>`)}
 function cash(){const t=totals(),opts=[...new Set([t.total,...[100,500,1000].map(n=>Math.ceil(t.total/n)*n)])];
  open(head('Cash '+baht(t.total))+`<div class="chips">${opts.map(o=>`<button data-got="${o}">${baht(o)}</button>`).join('')}</div><label>Other amount received</label><input id="got" inputmode="numeric"><div class="sum total"><span>Change</span><span id="chg">-</span></div><button class="big" data-act="cashok" id="ok" disabled>Confirm payment</button>`);
@@ -271,13 +275,13 @@ document.addEventListener('change',async e=>{if(e.target.id!=='slip'||!e.target.
 function finish(method,received){
  const t=totals(),d=new Date(),z=n=>String(n).padStart(2,'0');
  last={no:`CD-${String(d.getFullYear()).slice(2)}${z(d.getMonth()+1)}${z(d.getDate())}-${z(d.getHours())}${z(d.getMinutes())}${z(d.getSeconds())}-${Math.random().toString(36).slice(2,4).toUpperCase()}`,time:d.toISOString(),staff:cfg.staff,customer:who.trim(),method,received:received||null,...t,email:'',synced:false,slip:method==='QR transfer'?(slip?'yes':'none'):''};if(slip){slips[last.no]=slip;save('slips',slips)}slip=null;skip=0;
- sales.push(last);sales=sales.slice(-500);save('sales',sales);reset();receipt();draw();sync(last)
+ sales.push(last);sales=sales.slice(-500);save('sales',sales);drop();reset();receipt();draw();sync(last)
 }
 function receipt(msg){const s=last;
  open(`<div id="receipt"><h2>Choeng Doi Distillery</h2><div class="note">Receipt ${s.no}<br>${new Date(s.time).toLocaleString('en-GB')}${s.staff?'<br>Served by '+esc(s.staff):''}</div>${s.lines.map(l=>`<div class="sum"><span>${l.qty} × ${esc(l.name)}${l.note?` (${l.note})`:''}</span><span>${l.free?'Free':baht(lineNet(l))}</span></div>`).join('')}${sums(s)}<div class="sum"><span>Paid by</span><span>${s.method}</span></div>${s.received?`<div class="sum"><span>Change</span><span>${baht(s.received-s.total)}</span></div>`:''}</div>
  <label>Customer email</label><input id="email" type="email" inputmode="email" autocapitalize="off" value="${esc(s.email)}" placeholder="name@example.com"><button class="big" data-act="send">Email receipt</button><p class="note" id="msg">${msg||''}</p><div class="chips">${window.top===window?'<button data-act="share">Share</button><button data-act="print">Print / PDF</button>':''}<button data-act="close">New sale</button></div>`)
 }
-async function api(body){const r=await fetch(cfg.url,{method:'POST',body:JSON.stringify({key:cfg.key,...body})});const j=await r.json();if(!j.ok)throw Error(j.error);return j}
+async function api(body){const r=await fetch(cfg.url,{method:'POST',body:JSON.stringify({key:cfg.key,...body})});const j=await r.json();if(!j.ok){const e=Error(j.error);e.perm=1;throw e}return j}
 async function sync(s,email){if(!cfg.url)return false;try{await api({action:'sale',sale:s,email:email||'',photo:slips[s.no]||''});s.synced=true;delete slips[s.no];save('slips',slips);save('sales',sales);return true}catch(e){s.error=e.message;return false}}
 async function retry(){for(const s of sales.filter(s=>!s.synced))await sync(s,s.email)}
 function today(){const d=new Date().toDateString(),l=sales.filter(s=>new Date(s.time).toDateString()===d),by={};l.forEach(s=>by[s.method]=(by[s.method]||0)+s.total);const w=sales.filter(s=>!s.synced).length;
@@ -295,7 +299,7 @@ document.addEventListener('click',async e=>{
  else if(d.less){const sm=d.less+'_s',k=Object.keys(cart).filter(k=>[d.less,sm].includes(k.split('|')[0])).pop();if(k){if(--cart[k].qty<1)delete cart[k];draw()}}
  else if(d.dec){if(--cart[d.dec].qty<1)delete cart[d.dec];draw();bill()}
  else if(d.item)detail(d.pid,d.item)
- else if(d.tab){const i=tabs.findIndex(b=>b.id===+d.tab),b=tabs.splice(i,1)[0];if(totals().count)park();cart=b.cart;disc=b.disc;who=b.name;draw();bill()}
+ else if(d.tab){const i=tabs.findIndex(b=>String(b.id)===d.tab);if(i<0)return;let b=tabs[i];if(cfg.url){try{b=(await api({action:'lockbill',id:b.id,dev,staff:cfg.staff})).bill}catch(x){bills(x.message);refreshBills();return}}tabs.splice(i,1);if(totals().count)park();cart=b.cart;disc=b.disc;who=b.name;holding=cfg.url?String(b.id):'';draw();bill()}
  else if(d.disc){disc={type:d.disc,val:+d.val};draw();bill()}
  else if(d.method){if(d.method==='Cash')cash();else{slip=null;skip=0;xfer(d.method)}}
 
@@ -308,8 +312,8 @@ document.addEventListener('click',async e=>{
   case'addit':commit();break;
   case'park':if(!who.trim()){$('#wmsg').textContent='Enter a name or table first.';$('#panel').scrollTop=0;$('#who').focus();break}park();close();break;
   case'noslip':skip++;xfer('QR transfer');break;
-  case'wipe':if(el.dataset.sure){reset();draw()}else{el.dataset.sure=1;el.textContent='Tap again'}break;
-  case'clear':if(el.dataset.sure){reset();close()}else{el.dataset.sure=1;el.textContent='Tap again to clear'}break;
+  case'wipe':if(el.dataset.sure){drop();reset();draw()}else{el.dataset.sure=1;el.textContent='Tap again'}break;
+  case'clear':if(el.dataset.sure){drop();reset();close()}else{el.dataset.sure=1;el.textContent='Tap again to clear'}break;
   case'custom':open(head('Custom discount')+`<label>Value</label><input id="cv" inputmode="numeric"><div class="chips"><button data-act="cpct">Percent %</button><button data-act="camt">Baht ฿</button></div>`);break;
   case'cpct':case'camt':{const v=Math.max(0,+$('#cv').value||0);disc=d.act==='cpct'?{type:'pct',val:Math.min(v,100)}:{type:'amt',val:v};draw();bill();break}
   case'cashok':finish('Cash',+$('#got').value);break;
@@ -324,7 +328,7 @@ document.addEventListener('click',async e=>{
    if(!cfg.url){close();break}try{const j=await api({action:'products'});if(j.products.length){products=j.products;save('products5',products);cart={}}setup('Connected. '+j.products.length+' products loaded.');draw()}catch(x){setup('Could not connect: '+esc(x.message))}break}
  }
 });
-draw();window.addEventListener('online',retry);retry();
+draw();window.addEventListener('online',()=>{retry();refreshBills()});retry();refreshBills();setInterval(refreshBills,15000);document.addEventListener('visibilitychange',refreshBills);
 if(cfg.url)api({action:'products'}).then(j=>{if(j.products.length){products=j.products;save('products5',products);draw()}}).catch(()=>{});
 if('serviceWorker'in navigator&&location.protocol==='https:')navigator.serviceWorker.register('sw.js').catch(()=>{});
 </script>

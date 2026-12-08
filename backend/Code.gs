@@ -7,6 +7,7 @@ function setup() {
   const ss = SpreadsheetApp.getActive();
   const make = (name, head) => { const s = ss.getSheetByName(name) || ss.insertSheet(name); if (!s.getLastRow()) s.appendRow(head); };
   make('Products', ['id', 'category', 'name', 'price', 'photo (still, tank, rice or https link)', 'unconfirmed (1/blank)']);
+  make('Open bills', ['id', 'name', 'saved by', 'updated', 'locked by', 'locked device', 'locked at', 'bill (JSON)']);
   make('Sales', ['receipt', 'time', 'staff', 'items', 'subtotal', 'discount', 'discount type', 'total', 'VAT incl.', 'payment', 'email', 'emailed at', 'customer', 'sent to Pumble', 'details (JSON)', 'transfer slip']);
 }
 
@@ -20,6 +21,7 @@ function doPost(e) {
     const pass = PropertiesService.getScriptProperties().getProperty('PASSCODE');
     if (!pass || req.key !== pass) throw new Error('Wrong passcode');
     const ss = SpreadsheetApp.getActive();
+    if (/^(bills|savebill|lockbill|delbill)$/.test(req.action)) return out(billAction(req, ss));
     if (req.action === 'products') {
       const rows = ss.getSheetByName('Products').getDataRange().getValues().slice(1);
       return out({ ok: true, products: rows.filter(r => r[0] && r[2]).map(r => ({ id: String(r[0]), cat: String(r[1]), name: String(r[2]), price: Number(r[3]), art: String(r[4]), check: !!r[5] })) });
@@ -94,4 +96,52 @@ function postSale(sheet, row, d) {
 function resendUnsent() {
   const sheet = SpreadsheetApp.getActive().getSheetByName('Sales');
   sheet.getDataRange().getValues().forEach((r, i) => { if (i && r[0] && !r[13] && r[14]) { const d = JSON.parse(r[14]); if (r[15]) d.transferSlip = r[15]; postSale(sheet, i + 1, d); }; });
+}
+
+// Saved bills shared by every phone. A bill opened on one phone is locked for 10 minutes (renewed while it stays open).
+const LOCK_MS = 10 * 60 * 1000;
+function billAction(req, ss) {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    const sh = ss.getSheetByName('Open bills') || (() => { const n = ss.insertSheet('Open bills'); n.appendRow(['id', 'name', 'saved by', 'updated', 'locked by', 'locked device', 'locked at', 'bill (JSON)']); return n; })();
+    const rows = sh.getDataRange().getValues(), now = Date.now(), dev = String(req.dev || '');
+    const find = id => { for (let i = 1; i < rows.length; i++) if (String(rows[i][0]) === id) return i + 1; return 0; };
+    const fresh = r => r[6] && now - Number(r[6]) < LOCK_MS;
+    const busy = r => !!(fresh(r) && r[5] && String(r[5]) !== dev);
+    if (req.action === 'bills') {
+      const hold = String(req.hold || ''), list = [];
+      for (let i = 1; i < rows.length; i++) {
+        const r = rows[i];
+        if (!r[0]) continue;
+        if (hold && String(r[0]) === hold && String(r[5]) === dev) sh.getRange(i + 1, 7).setValue(now);
+        let b; try { b = JSON.parse(r[7]); } catch (e) { continue; }
+        list.push({ id: String(r[0]), name: String(r[1]), staff: String(r[2]), time: b.time, cart: b.cart, disc: b.disc, busy: busy(r), by: busy(r) ? String(r[4]) : '' });
+      }
+      return { ok: true, bills: list };
+    }
+    const id = String(req.action === 'savebill' ? (req.bill && req.bill.id) : req.id || '');
+    if (!/^[A-Za-z0-9_-]{1,40}$/.test(id)) throw new Error('Bad bill id');
+    const row = find(id);
+    if (req.action === 'savebill') {
+      const b = req.bill, json = JSON.stringify({ time: b.time, cart: b.cart, disc: b.disc });
+      if (!b.cart || typeof b.cart !== 'object' || json.length > 40000) throw new Error('Bad bill');
+      const vals = [id, safe(String(b.name || '').slice(0, 80)), safe(req.staff), new Date(), '', '', '', json];
+      if (row) sh.getRange(row, 1, 1, 8).setValues([vals]); else sh.appendRow(vals);
+      return { ok: true };
+    }
+    if (req.action === 'delbill') {
+      if (row) sh.deleteRow(row);
+      return { ok: true };
+    }
+    // lockbill
+    if (!row) throw new Error('That bill is no longer open. It may have been paid or cleared.');
+    const r = rows[row - 1];
+    if (busy(r)) throw new Error('Being edited by ' + (r[4] || 'another phone') + '.');
+    sh.getRange(row, 5, 1, 3).setValues([[safe(req.staff || 'another phone'), dev, now]]);
+    const b = JSON.parse(r[7]);
+    return { ok: true, bill: { id: id, name: String(r[1]), time: b.time, cart: b.cart, disc: b.disc } };
+  } finally {
+    lock.releaseLock();
+  }
 }
